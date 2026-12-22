@@ -1,6 +1,6 @@
 # KCC20 Indexer
 
-[Download the MIT release](https://github.com/token-depot/kcc20-indexer/releases/tag/v0.2.1) · [Node setup](docs/NODE.md) · [HTTP API](docs/API.md)
+[Download the MIT release](https://github.com/token-depot/kcc20-indexer/releases/tag/v0.2.2) · [Node setup](docs/NODE.md) · [HTTP API](docs/API.md)
 
 Run an independent index of KCC20 activity on Kaspa Mainnet, Testnet-10 or both. You choose the Kaspa nodes, own the SQLite databases and sign your own catalogs. You can serve lookups to a wallet, explorer or another operator without a Token Depot account.
 
@@ -10,11 +10,13 @@ Run an independent index of KCC20 activity on Kaspa Mainnet, Testnet-10 or both.
 
 ## Run an independent indexer
 
-**Operator preview v0.2.1.** The standalone launcher and portable node patch have not been run or tested as a release. Use this index for discovery. Verify any outputs against live chain evidence before relying on them for a payment.
+**Operator preview v0.2.2.** The standalone launcher and portable node patch have not been run or tested as a release. Use this index for discovery. Verify any outputs against live chain evidence before relying on them for a payment.
 
-## Recovery in v0.2.1
+## Recovery in v0.2.2
 
-If the independent witness drops a transaction lookup, the writer reconnects at the saved block. Mainnet can then check whole blocks with both configured nodes. Testnet-10 can also verify just the blocks spanning the candidates before switching to two-source catch-up. Publication waits for confirmation. [Upgrade an existing index](docs/OPERATIONS.md#upgrading-to-021) without reinitializing it.
+On **Mainnet and Testnet-10**, the writer using the optional node filter now switches to bounded reads from both sources when the writer observes a gap of **120 DAA or more**. It continues from the last committed block, waits for independent confirmation and returns to filtering once caught up. Recovery can temporarily use more bandwidth. The standard wRPC path is unchanged.
+
+**Already running an indexer?** [Upgrade using your existing state](docs/OPERATIONS.md#upgrading-to-022). Skip `init`. The operator guide also covers [memory pressure](docs/OPERATIONS.md#memory-monitoring) and [task limits](docs/OPERATIONS.md#task-monitoring).
 
 ## Supply and ownership
 
@@ -34,15 +36,17 @@ The [signed metrics report](docs/API.md#supply-and-holder-metrics) separates out
 Use a dedicated non-root Linux account, Node.js 24 or newer with `node:sqlite` and WebSocket, a local writable filesystem and an accurate clock. Keep the database off network mounts. Git is optional if you received the release ZIP. The SDK and public program artifacts are bundled. There is no npm installation step.
 
 ```sh
-git clone --branch v0.2.1 https://github.com/token-depot/kcc20-indexer.git
+git clone --branch v0.2.2 https://github.com/token-depot/kcc20-indexer.git
 cd kcc20-indexer
 ```
 
-For a ZIP, put `SHA256SUMS.txt` beside it, run `sha256sum -c SHA256SUMS.txt`, extract it and enter `kcc20-indexer-0.2.1`. Obtain the checksum from the release you trust.
+For a ZIP, download [kcc20-indexer-0.2.2.zip](https://github.com/token-depot/kcc20-indexer/releases/download/v0.2.2/kcc20-indexer-0.2.2.zip) and [SHA256SUMS.txt](https://github.com/token-depot/kcc20-indexer/releases/download/v0.2.2/SHA256SUMS.txt) into the same directory. Run `sha256sum -c SHA256SUMS.txt` before extracting the ZIP. Enter `kcc20-indexer-0.2.2`.
 
 You need **two independently operated, synchronized Kaspa Borsh wRPC sources per network** supporting the 2.3.0 virtual-chain API, including accepted IDs and full V2 transaction data with spent entries. Use a local node for the primary and a second node you trust for corroboration. Two aliases of the same server do not provide independent evidence. See [node setup](docs/NODE.md) for listener options, remote tunnels and filter installation.
 
 ## Mainnet first
+
+The initialization commands below are for new indexes only. If you have an existing database, follow the [upgrade steps](docs/OPERATIONS.md#upgrading-to-022).
 
 These commands use a local primary on port 17110 and a second node forwarded to loopback port 18110. Substitute your own endpoints. Use `wss://` outside loopback. Do not put credentials in a URL.
 

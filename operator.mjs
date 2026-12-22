@@ -90,6 +90,7 @@ async function follow(target, dbfile, url, peer) {
   const root = join(target,'exports');
   const ledger = openLedger(dbfile, network);
   const filtered = env.KCC20_SOCKET && filteredReader(ledger,log);
+  const recoveryGapDAA = 120;
   // Retry choices belong to a committed block, never to an RPC session.
   const slot = {};
   function deferWitness(error) {
@@ -135,14 +136,14 @@ async function follow(target, dbfile, url, peer) {
         slot.moreFiltered = false;
         if (filtered && !ledger.get('recheckPublication') &&
             (!mode || ['startup','catch up'].includes(mode.reason))) {
-          // On TN10 a newly discovered family can end a filtered page
-          // after only a few blocks. Keep the two-source path until settled.
+          // Stay on bounded two-source reads from the committed block
+          // until recovery settles, even if the next gap is smaller.
           slot.headDaa ??= (await witness.info()).daa;
           const lag = slot.headDaa - current.daa;
-          if (network === 'testnet-10' && lag > 120) {
-            mode = mark(ledger,'live','retry prefix','recover',mode?.window ?? 96);
+          if (lag >= recoveryGapDAA) {
+            mode = mark(ledger,'live','retry prefix','recover',mode?.window ?? 96,mode?.floor ?? 0);
             log('catch-up', {daa:current.daa, lag, method:'verified prefix'});
-          } else if (!mode && (lag > 500 || Date.now() - current.time > 90000)) {
+          } else if (!mode && Date.now() - current.time > 90000) {
             mode = mark(ledger,'live','catch up','recover',96);
           }
         }
@@ -158,6 +159,9 @@ async function follow(target, dbfile, url, peer) {
           progress = page.result;
           slot.headDaa = page.observation?.daa;
         }
+        // An empty or pending page may have left the last head unchanged.
+        // Refresh the observation on the next turn without moving the cursor.
+        if (filtered && progress.tip === current.tip) delete slot.headDaa;
         if (slot.failedAt === current.tip && progress.tip !== current.tip) {
           log('witness-resumed', {daa:progress.daa, attempts:slot.attempts,
             method:usedPrefix ? 'verified prefix' : slot.rangeAt === current.tip ? 'candidate window' : 'filtered'});
