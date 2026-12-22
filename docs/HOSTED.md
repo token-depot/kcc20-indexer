@@ -45,3 +45,7 @@ Token Depot publishes the [Ed25519 public key](https://token-depot.com/covenant-
 The static [Mainnet manifest](https://token-depot.com/covenant-index/v1/mainnet/latest.json) and [Testnet-10 manifest](https://token-depot.com/covenant-index/v1/testnet-10/latest.json) reference numbered snapshot directories. For a selected network and sequence, the directory is `https://token-depot.com/covenant-index/v1/<network>/<sequence>/`. Read `manifest.json`, `catalog.json`, `hints.json` and `changes.json` together and apply the [verification instructions](API.md#authenticate-the-data). A new static generation can appear just before the lookup database commits it. Match the sequence and digest before combining results.
 
 The signed head and feed receipts authenticate publications. Query rows are unsigned. Check freshness, partial coverage and conflicts, and verify current outputs independently before spending.
+
+## Supply and holder lookups
+
+Use [Mainnet metrics](https://token-depot.com/covenant-index/v2/mainnet/metrics) or [Testnet-10 metrics](https://token-depot.com/covenant-index/v2/testnet-10/metrics) for signed reports. The [Explorer](https://token-depot.com/explorer.html) displays per-family totals. See [field definitions and signature verification](API.md#supply-and-holder-metrics) for use in your own application.

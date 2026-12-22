@@ -2,6 +2,7 @@ import {install} from '../kcc20-index/install.mjs';
 import {recordPacket,witness,schema} from '../kcc20-index/witness.mjs';
 import {installFeed,snapshot} from '../kcc20-index/publication.mjs';
 import {captureTransaction} from '../kcc20-index/segments.mjs';
+import {launchCandidate} from '../kcc20-index/fixed.mjs';
 import {attach} from '../kcc20-index/follow.mjs';
 import {indexPage} from '../kcc20-index/deployments.mjs';
 // A database belongs to one network and one writer. The current tail, older
@@ -320,6 +321,7 @@ function selectionPage(removed,p,evidence){
         checked.add(cid);
         if(!genesis(tx,cid))continue;
         if(tx.outputs[0]?.covenant?.covenantId===cid&&stableFamily(tx.payload))allow.add(cid);
+        else if(launchCandidate(tx,cid,preparation))allow.add(cid);
         else if(tx.outputs.some(v=>v.covenant?.covenantId===cid&&/^0000aa20[0-9a-f]{64}87$/.test(v.scriptPublicKey)))births.add(cid);
       }
     }
@@ -402,7 +404,7 @@ function selectionPage(removed,p,evidence){
     tx.outputs.forEach((o,i)=>{if(o.covenant&&(!scope||scope.allow.has(o.covenant.covenantId)))touch(o.covenant.covenantId).push(i)});
     for(const [cid,indices] of grouped){
       const born=indices.length>0&&genesis(tx,cid);
-      let meta=null,recognized=false;
+      let meta=null,recognized=born&&launchCandidate(tx,cid,scope?.preparation??(()=>null));
       if(born){
         const ai=tx.outputs[indices[0]].covenant.authorizingInput,input=tx.inputs[ai];
         const preparation=q('SELECT body FROM prep WHERE id=?').get(input.transactionId);

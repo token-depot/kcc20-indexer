@@ -138,6 +138,19 @@ export function createReferenceDecoder(k, bytes) {
     return rows.sort((a,b) => a.index-b.index);
   }
 
+  // Read a revealed launch cell only from its accepted spend. The hash,
+  // complete reference program and transfer entry must all agree.
+  decode.revealedHolder = (input,scriptPublicKey) => {
+    try {
+      check(typeof input.signatureScript==='string' && input.signatureScript.length<=16384);
+      const {redeem,tag}=readKccInvocation(input.signatureScript);
+      check(tag===entries.transfer.dispatch_tag || tag===entries.transfer_delegator.dispatch_tag);
+      check(redeem.length===code.length && lock(redeem)===scriptPublicKey);
+      const fields=readKccPushes(redeem.subarray(offset,offset+len),'state',7).slice(1);
+      check(program(fields).equals(redeem));
+      return holder(fields);
+    } catch { return null; }
+  };
   decode.verifyOutput = record => {
     try {
       const {cid,role,ownerHex,ownerScheme,extensionCommitmentHex,amountRaw,scriptPublicKey} = record;

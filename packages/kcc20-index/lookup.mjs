@@ -14,12 +14,15 @@ export function openLookup(file,network){
   const {q,head}=session(db,network),id=q('SELECT * FROM ix_identity').get();
   invariant(id?.network===network&&id.version===2,'network mismatch');
   // Restricted to the local index process. Nothing below is a spending proof.
+  const v2=!!q("SELECT 1 FROM sqlite_master WHERE name='ix_owner_v2'").get();
   const local={
     checkpoint:head,
     family:cid=>q('SELECT body FROM ix_stable WHERE cid=? UNION ALL SELECT body FROM ix_family WHERE cid=? LIMIT 1').get(cid,cid),
     utxo:p=>point.test(p)&&q('SELECT * FROM ix_live WHERE outpoint=?').get(p),
     vault:p=>point.test(p)&&q('SELECT * FROM ix_vault WHERE outpoint=?').get(p),
-    owner:(cid,owner)=>q('SELECT n,amount FROM ix_balance WHERE cid=? AND owner=?').get(cid,owner),
+    owner:(cid,owner)=>v2&&q('SELECT 1 FROM ix_holders_v2 WHERE cid=?').get(cid)
+      ?q('SELECT n,amount FROM ix_owner_v2 WHERE cid=? AND owner=?').get(cid,owner)
+      :q('SELECT n,amount FROM ix_balance WHERE cid=? AND owner=?').get(cid,owner),
     outputs:(cid,after='')=>q('SELECT outpoint,score,value FROM ix_live WHERE cid=? AND outpoint>? ORDER BY outpoint LIMIT 100').all(cid,after),
     frozen:(cid,daa)=>q('SELECT hash,daa,outpoint FROM ix_frozen WHERE cid=? AND daa=? ORDER BY outpoint LIMIT 100').all(cid,daa)
   };
@@ -40,9 +43,17 @@ export function openLookup(file,network){
       throw Error('Waiting for replacement branch');
     if(q("SELECT 1 FROM meta WHERE key='recheckPublication' AND value='true'").get())
       throw Error('Checkpoint under review');
+    const metrics=v2&&(resource==='family'||resource==='metrics')&&q('SELECT body,signature FROM ix_metrics_head_v1 WHERE id=1').get();
+    const bound=metrics&&JSON.parse(metrics.body);
+    const available=bound&&bound.network===network&&bound.sequence===last.seq&&bound.digest===last.digest;
+    if(resource==='metrics'&&!key){
+      if(!available)return null;
+      return {...metrics,rows:q('SELECT cid,body FROM ix_public_metrics_v1 ORDER BY cid').all()};
+    }
     if(resource==='family'&&hash.test(key)){
       const row=q('SELECT body FROM ix_public WHERE cid=?').get(key);
-      return row?{...header,family:JSON.parse(row.body)}:null;
+      const detail=available&&q('SELECT body FROM ix_public_metrics_v1 WHERE cid=?').get(key);
+      return row?{...header,family:JSON.parse(row.body),metrics:detail?JSON.parse(detail.body):null}:null;
     }
     if(resource==='families'){
       invariant(!after||hash.test(after),'cursor');

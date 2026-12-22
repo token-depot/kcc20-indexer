@@ -108,6 +108,40 @@ export function mergeCached(ledger,id,report){
   return true;
 }
 
+// A separate signature preserves the original catalog and delta wire format.
+// Publish metrics only for the same family accounting as the signed catalog.
+// A specialist projection always wins over generic token accounting.
+function publishMetrics(q,network,sequence,digest,key,families,reset){
+  const pending=new Set(q('SELECT cid FROM ix_metrics_v1 WHERE dirty=1').all().map(v=>v.cid));
+  if(reset){
+    q('DELETE FROM ix_public_metrics_v1').run();
+    for(const r of q('SELECT cid FROM ix_metrics_v1').iterate())pending.add(r.cid);
+  }
+  for(const r of families.upsert)pending.add(r.cid);
+  for(const cid of families.remove)pending.add(cid);
+  for(const cid of pending){
+    const row=q('SELECT m.body AS metrics,f.body AS local,p.body AS published FROM ix_metrics_v1 m JOIN ix_family f ON m.cid=f.cid JOIN ix_public p ON m.cid=p.cid WHERE m.cid=?').get(cid);
+    let matches=false;
+    if(row?.metrics){
+      const a=JSON.parse(row.local),b=JSON.parse(row.published);
+      matches=['status','maximumIssuable','totalIssued','totalBurned','outstanding','holderCount','decimals']
+        .every(k=>a[k]===b[k]);
+    }
+    if(matches)q('INSERT OR REPLACE INTO ix_public_metrics_v1 VALUES(?,?)').run(cid,row.metrics);
+    else q('DELETE FROM ix_public_metrics_v1 WHERE cid=?').run(cid);
+  }
+  q('UPDATE ix_metrics_v1 SET dirty=0 WHERE dirty=1').run();
+  const old=q('SELECT body FROM ix_metrics_head_v1 WHERE id=1').get();
+  let sha256;
+  if(!old||reset||pending.size){
+    const rows=q('SELECT cid,body FROM ix_public_metrics_v1 ORDER BY cid').all();
+    sha256=createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+  }else sha256=JSON.parse(old.body).sha256;
+  const body=JSON.stringify({network,sequence,digest,sha256});
+  const signature=sign(null,Buffer.from('td-kcc20/metrics/v1\0'+body),key).toString('base64');
+  q('INSERT OR REPLACE INTO ix_metrics_head_v1 VALUES(1,?,?)').run(body,signature);
+}
+
 // Commit the exact delta authenticated by the existing publisher. An
 // interrupted handoff can use the next signed snapshot as a new baseline.
 export async function commitFeed(ledger,root,sent,report,key){
@@ -140,6 +174,7 @@ export async function commitFeed(ledger,root,sent,report,key){
     for(const cid of families.remove)q('DELETE FROM ix_public WHERE cid=?').run(cid);
     for(const row of families.upsert)q('INSERT OR REPLACE INTO ix_public VALUES(?,?,?,?)')
       .run(row.cid,row.symbol??null,row.name??null,JSON.stringify(row));
+    publishMetrics(q,network,sent.sequence,digest,key,families,reset);
     q('INSERT INTO ix_delivery VALUES(?,?,?,?,?,?,?,?)')
       .run(sent.sequence,point.seq,point.hash,point.daa,digest,doc.previous,JSON.stringify(manifest),patch.toString());
     q('INSERT INTO ix_receipt VALUES(?,?,?)').run(sent.sequence,body,signature);

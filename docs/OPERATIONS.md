@@ -57,3 +57,14 @@ For TN10, repeat the initialization with its two endpoints and `testnet-10`. Ena
 4. Resume with `run` against synchronized sources retaining the stored block. Start the lookup service after restoring. If both sources have pruned the checkpoint, obtain a compatible retained source or newer trusted backup. A new independent index has a different coverage boundary and key.
 
 Do not operate two signing writers with the same identity. The server never requires a wallet seed, spend key, exchange credential or Token Depot login.
+
+## Upgrading to 0.2.0
+
+1. Keep a consistent backup of each private database, publication directory and signing identity. Preserve the previous software separately.
+2. Stop the existing index writer for one network. Install the new package in a separate directory. Leave the node data intact.
+3. Start the new writer with the same network, state path, publication path and identity using the existing run command. Skip initialization on an existing ledger.
+4. The writer adds private projections in a transaction at the existing block hash and DAA score. It reads the family directory, live outputs for those families and retained launch and spend records by key. It preserves changed prior summaries. No network history download is required. A failed transaction rolls back on that database.
+5. Repeat for the second network, then restart the lookup process from the new package. It discovers available projections when opening a network. Signed metrics become available after the next successful publication.
+6. Keep the updated schema in subsequent backups. An older writer cannot maintain the new projections. If reverting, stop the writer and preserve both states. Follow the recovery guidance above to avoid publishing conflicting sequences.
+
+A new operator starting after a deployment may lack the launch evidence needed to complete its totals. Older records remain unknown until the corresponding proof is available.

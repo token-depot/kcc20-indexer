@@ -96,9 +96,9 @@ export function account({policy,controller,issued,burned,holders,unknown,history
       if(raw===0n)continue;
       if(h.role!=null&&h.role!=='holder')throw Error('non-holder in positive holder set');
       sum+=raw;
-      // Each P2PK / P2SH payload maps one-to-one to an address on this network.
+      // Include covenant identities. Different ownership schemes use separate namespaces.
       // Deduplicate the identified address, never count UTXOs as people.
-      if([0,3].includes(h.ownerScheme)&&/^[0-9a-f]{64}$/.test(h.ownerHex))
+      if([0,3,4].includes(h.ownerScheme)&&/^[0-9a-f]{64}$/.test(h.ownerHex))
         addresses.add(h.ownerScheme+':'+h.ownerHex);
       else ambiguous=true;
     }

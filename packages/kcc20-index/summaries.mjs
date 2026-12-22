@@ -1,10 +1,17 @@
 import {createHash} from 'node:crypto';
 import {label,known,sphereProfile} from '../td-covenant-index/accounting.mjs';
+import {setupOwners,changeOwner,holders,breakdown} from './owners.mjs';
+import {fixedSupply,setupFixed} from './fixed.mjs';
+import {metrics,setupMetrics,saveMetrics} from './metrics.mjs';
+import {supply} from './supply.mjs';
 import {invariant} from './install.mjs';
 
 const digest=rows=>createHash('sha256').update(JSON.stringify(rows.map(c=>[c.outpoint,c.script,c.value]).sort())).digest('hex');
 const units=x=>{invariant(/^\d+$/.test(String(x)),'non-integral token units');return BigInt(x)};
 export function setupRollups(db){
+  setupOwners(db);
+  setupFixed(db);
+  setupMetrics(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS ix_balance(cid TEXT,owner TEXT,n INTEGER NOT NULL,amount TEXT NOT NULL,
       PRIMARY KEY(cid,owner)) WITHOUT ROWID;
@@ -14,11 +21,14 @@ export function setupRollups(db){
     CREATE INDEX IF NOT EXISTS ix_control_cid ON ix_control(cid);
     CREATE TABLE IF NOT EXISTS ix_stable(cid TEXT PRIMARY KEY,seq INTEGER NOT NULL,body TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS ix_initialized(flag INTEGER PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS ix_projection_version(name TEXT PRIMARY KEY,seq INTEGER NOT NULL,daa INTEGER NOT NULL,hash TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS ix_family_before_supply(cid TEXT PRIMARY KEY,seq INTEGER NOT NULL,body TEXT NOT NULL);
   `);
 }
 // A spend removes the old contribution. Two outputs to one owner count once.
 export function contribute(ctx,coin,sign){
   if(!coin)return;
+  changeOwner(ctx,coin,sign);
   const {cid,outpoint}=coin,{q}=ctx;
   const s=coin.state?JSON.parse(coin.state):null;
   if(s && ['minter','sphereController'].includes(s.role)){
@@ -76,15 +86,19 @@ function compute(ctx,cid,get,now){
     if(ctrl?.role==='minter'){cap=units(ctrl.maxSupplyRaw);issued=cap-units(ctrl.remainingRaw)}
     if((ctrl||main&&known.has(cid))&&covered&&!unresolved)burn=units(totals?.burn??0);
   }
-  const current=live?units(a?.amount??0):null;
-  const conflict=issued!==null&&(issued<0n||burn!==null&&(burn>issued||live&&issued-burn!==current))
-    ||cap!==null&&current!==null&&current>cap;
-  const val=x=>conflict||x===null?null:String(x);
-  const holderCount=conflict||!live||a?.unidentified?null:a?.holders??0;
+  const fixed=!sphere&&birth&&!ctrl?fixedSupply(ctx,cid,birth):null;
+  const t=holders(ctx,cid,fixed);
+  const proofCount=fixed?q('SELECT COUNT(*) AS n FROM ix_resolved_v2 WHERE cid=?').get(cid).n:0;
+  const result=supply(ctx,cid,fixed,t,{covered,orphan,unresolved,controls,cap,issued,burn,live,
+    missing:(a?.unknown??0)>t.unknown+proofCount});
+  const {maximumIssuable,totalIssued,totalBurned,outstanding}=result.amounts;
+  const owners=breakdown(t);
+  const detail=metrics(result,owners,fixed,{covered,orphan,unresolved});
+  const holderCount=result.live?detail.holderCount:null;
   const body={cid,...label(network,cid,birth?.declared?JSON.parse(birth.declared):null),
-    maximumIssuable:val(cap),totalIssued:val(issued),totalBurned:val(burn),outstanding:val(current),holderCount,
-    status:conflict?'conflict':[cap,issued,burn,current,holderCount].includes(null)?'partial':'complete'};
-  return {body,expires:fresh?proof.time+900000:null};
+    maximumIssuable,totalIssued,totalBurned,outstanding,holderCount,
+    status:result.conflict?'conflict':[maximumIssuable,totalIssued,totalBurned,outstanding,holderCount].includes(null)?'partial':'complete'};
+  return {body,detail,expires:fresh?proof.time+900000:null};
 }
 export function updateFamilies(ctx,get,seq,record){
   const {q}=ctx,now=Date.now();
@@ -93,6 +107,7 @@ export function updateFamilies(ctx,get,seq,record){
     const old=q('SELECT body FROM ix_family WHERE cid=?').get(cid);
     const result=compute(ctx,cid,get,now);
     const body=result?.body;
+    if(body||old)saveMetrics(q,cid,result?.detail);
     if(body)q('INSERT OR REPLACE INTO ix_family VALUES(?,?,?,?,?,?)').run(cid,seq,JSON.stringify(body),body.symbol??null,body.name??null,result.expires);
     else q('DELETE FROM ix_family WHERE cid=?').run(cid);
     if(old?.body!==JSON.stringify(body))record('family',cid,old&&JSON.parse(old.body),body);
@@ -105,12 +120,45 @@ export function initializeRollups(ctx){
   ctx.atomic(()=>{
     const {db,q}=ctx;
     setupRollups(db);
-    if(q('SELECT flag FROM ix_initialized').get())return;
+    if(q('SELECT flag FROM ix_initialized').get()){
+      migrateSupply(ctx);
+      return;
+    }
     const meta=JSON.parse(q('SELECT coverage FROM ix_identity').get().coverage);
     for(const row of q('SELECT cid,outpoint,state,sealed FROM ix_live').iterate())contribute(ctx,row,1);
     updateFamilies(ctx,k=>meta[k],ctx.head().seq,()=>{});
     q('INSERT INTO ix_initialized VALUES(1)').run();
+    markSupply(ctx);
   });
+}
+function markSupply({q,head}){
+  const {seq,daa,hash}=head();
+  q("INSERT INTO ix_projection_version VALUES('supply-v1',?,?,?)").run(seq,daa,hash);
+}
+// Migrate only the established family directory at its existing checkpoint.
+// Each lookup is bounded to one CID, its live UTXOs and original commitments.
+// Never call updateFamilies here. This repair must not invalidate vault rows.
+function migrateSupply(ctx){
+  const {q,head}=ctx;
+  if(q("SELECT 1 FROM ix_projection_version WHERE name='supply-v1'").get())return;
+  const {seq}=head(),meta=new Map();
+  const get=key=>{
+    if(!meta.has(key))meta.set(key,JSON.parse(q('SELECT value FROM meta WHERE key=?').get(key)?.value??'null'));
+    return meta.get(key);
+  };
+  const families=q('SELECT cid,seq,body FROM ix_family ORDER BY cid').all();
+  for(const old of families){
+    const result=compute(ctx,old.cid,get,Date.now());
+    if(!result)continue;
+    const body=JSON.stringify(result.body);
+    saveMetrics(q,old.cid,result.detail);
+    if(old.body===body)continue;
+    q('INSERT OR IGNORE INTO ix_family_before_supply VALUES(?,?,?)').run(old.cid,old.seq,old.body);
+    q('UPDATE ix_family SET body=?,seq=?,valid_until=? WHERE cid=?').run(body,seq,result.expires,old.cid);
+    q("INSERT INTO ix_change(seq,kind,k,before_value,after_value) VALUES(?,'family',?,?,?)")
+      .run(seq,old.cid,old.body,body);
+  }
+  markSupply(ctx);
 }
 // Called only with an independently verified v11 projection and its paired catalog row.
 export function saveVaults(ctx,family,summary,tip){
