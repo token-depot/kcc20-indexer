@@ -1,10 +1,10 @@
 {
   "name": "kcc20-indexer",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Independent KCC20 indexing and signed publication for Kaspa",
   "private": true,
   "type": "module",
   "engines": { "node": ">=24" },
   "repository": "github:token-depot/kcc20-indexer",
-  "license": "SEE LICENSE IN LICENSE"
+  "license": "MIT"
 }

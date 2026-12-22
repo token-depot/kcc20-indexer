@@ -1,8 +1,10 @@
 # KCC20 Indexer
 
+[Download the MIT release](https://github.com/token-depot/kcc20-indexer/releases/tag/v0.1.1) · [Node setup](docs/NODE.md) · [HTTP API](docs/API.md)
+
 Run an independent index of KCC20 activity on Kaspa Mainnet, Testnet-10 or both. You choose the Kaspa nodes, own the SQLite databases and sign your own catalogs. You can serve lookups to a wallet, explorer or another operator without a Token Depot account.
 
-**Operator preview v0.1.0.** The standalone launcher and portable node patch have not been run or tested as a release. Use this index for discovery. Verify any outputs against live chain evidence before relying on them for a payment.
+**Operator preview v0.1.1.** The standalone launcher and portable node patch have not been run or tested as a release. Use this index for discovery. Verify any outputs against live chain evidence before relying on them for a payment.
 
 ## What the index covers
 
@@ -18,11 +20,11 @@ Run an independent index of KCC20 activity on Kaspa Mainnet, Testnet-10 or both.
 Use a dedicated non-root Linux account, Node.js 24 or newer with `node:sqlite` and WebSocket, a local writable filesystem and an accurate clock. Keep the database off network mounts. Git is optional if you received the release ZIP. The SDK and public program artifacts are bundled. There is no npm installation step.
 
 ```sh
-git clone --branch v0.1.0 https://github.com/token-depot/kcc20-indexer.git
+git clone --branch v0.1.1 https://github.com/token-depot/kcc20-indexer.git
 cd kcc20-indexer
 ```
 
-For a ZIP, put `SHA256SUMS.txt` beside it, run `sha256sum -c SHA256SUMS.txt`, extract it and enter `kcc20-indexer-0.1.0`. Obtain the checksum from the release you trust.
+For a ZIP, put `SHA256SUMS.txt` beside it, run `sha256sum -c SHA256SUMS.txt`, extract it and enter `kcc20-indexer-0.1.1`. Obtain the checksum from the release you trust.
 
 You need **two independently operated, synchronized Kaspa Borsh wRPC sources per network** supporting the 2.3.0 virtual-chain API, including accepted IDs and full V2 transaction data with spent entries. Use a local node for the primary and a second node you trust for corroboration. Two aliases of the same server do not provide independent evidence. See [node setup](docs/NODE.md) for listener options, remote tunnels and filter installation.
 
@@ -71,6 +73,11 @@ To help other people use your index, share your HTTPS lookup URL, network, publi
 - [Query the index and verify publications](docs/API.md)
 - [Run continuously, back up and recover](docs/OPERATIONS.md)
 - [KCC20 community specification](https://github.com/token-depot/kcc20-specification)
-- [Distribution terms](LICENSE) and [third-party notices](THIRD_PARTY.md)
+
+## Scope
 
 This package covers the independent KCC20 index. It records some D-Stablecoin deployment candidates. It does not run the oracle, verify all stablecoin vaults, settle offers, manage funds, or provide hosted billing. No production snapshots, wallet data or operator keys are included.
+
+## License
+
+Token Depot releases its indexer code under the [MIT License](LICENSE). Anyone can run, modify and redistribute it with the license notice. The bundled Kaspa SDK, upstream node code and Argent reference artifact retain their [third-party notices](THIRD_PARTY.md).
