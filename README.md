@@ -4,6 +4,12 @@
 
 Run an independent index of KCC20 activity on Kaspa Mainnet, Testnet-10 or both. You choose the Kaspa nodes, own the SQLite databases and sign your own catalogs. You can serve lookups to a wallet, explorer or another operator without a Token Depot account.
 
+## Use the free public API
+
+[Token Depot’s hosted preview](https://token-depot.com/kcc20-api/) supports Mainnet and Testnet-10 lookups without an API key. Start with the [Mainnet head](https://token-depot.com/covenant-index/v2/mainnet/head) or [TN10 head](https://token-depot.com/covenant-index/v2/testnet-10/head). The limit is 5 requests per second per IP across both networks. See the [hosted guide](docs/HOSTED.md) for examples, the publication key fingerprint and rate limits.
+
+## Run an independent indexer
+
 **Operator preview v0.1.1.** The standalone launcher and portable node patch have not been run or tested as a release. Use this index for discovery. Verify any outputs against live chain evidence before relying on them for a payment.
 
 ## What the index covers
