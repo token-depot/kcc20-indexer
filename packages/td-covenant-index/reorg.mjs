@@ -377,7 +377,8 @@ export async function recoverPage({ledger,lane,rpc,other,additional,paired=false
         head.daa-parent.daa<=500&&Date.now()-parent.time<=90000;
       const proof=divided?await dividedProof(pair,from,page,depth,parent):
         pair&&rpc.controls&&pair.peer.rpc.controls?await pairedEnd(rpc,from,parent,page,pair.peer,depth):
-        pair||page.removed.length||(!startup&&page.blocks.some(b=>b.transactions.length))
+        // Require agreement even on a live prefix that appears empty.
+        pair||lane==='live'||page.removed.length||page.blocks.some(b=>b.transactions.length)
         ?await witness(other,from,page,depth,parent,child,width(),pair?.peer):null;
       const attested=performance.now();const truncated=proof&&proof.count<ids.length;
       if(truncated){

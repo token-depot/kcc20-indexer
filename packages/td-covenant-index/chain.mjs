@@ -348,6 +348,21 @@ async function nodePage(k,rpc,network,from,path,policy,witness){
   const {data,bytes}=await receiveFeed({v:1,network,from,path,...policy});
   check(data.v===1&&data.network===network&&data.from===from&&Array.isArray(data.blocks)&&
     data.blocks.length>0&&data.blocks.length<=path.length,'feed envelope');
+  // Bound the fallback before asking the peer for any transaction bodies.
+  // Never split an accepting block, and never commit a truncated block.
+  check(witness===true||(witness==='range'&&network==='testnet-10'),'invalid corroboration mode');
+  if(witness==='range'){
+    let count=0;
+    for(const [i,b] of data.blocks.entries()){
+      count+=uint(b[3],0xffffffff);
+      if(count>3200){
+        if(!i)throw Object.assign(Error('large peer window'),{code:'TD_WITNESS_UNAVAILABLE',category:'wide'});
+        data.hits=Math.max(0,uint(data.hits,data.blocks.length)-(data.blocks.length-i));
+        data.blocks.length=i;
+        break;
+      }
+    }
+  }
   const added=path.slice(0,data.blocks.length),positions=new Map();
   let seen=0,sent=0;
   const batches=data.blocks.map(([hash,daa,time,width,rows],i)=>{
@@ -366,11 +381,12 @@ async function nodePage(k,rpc,network,from,path,policy,witness){
     return normalize(k,from,{addedChainBlockHashes:added,removedChainBlockHashes:[],chainBlockAcceptedTransactions});
   }
   const page=convert(batches);
-  if(witness&&sent){
+  if(sent){
     // The local node and the independent peer must agree on the entire
     // selected candidate including its witness and the spent entry.
-    const proof=[];
-    for(const {chainBlockHeader,acceptedTransactions} of batches){
+    const proof=witness==='range'
+      ?await candidateEvidence(rpc,from,batches,positions,data.blocks):[];
+    if(witness!=='range')for(const {chainBlockHeader,acceptedTransactions} of batches){
       const txs=[];
       for(let i=0;i<acceptedTransactions.length;i+=8192){
         const transactionIds=acceptedTransactions.slice(i,i+8192).map(tx=>tx.verboseData.transactionId);
@@ -381,8 +397,10 @@ async function nodePage(k,rpc,network,from,path,policy,witness){
         }catch(failure){
           // Only errors from the call itself are eligible. Keep response checks outside.
           const msg=String(failure?.message??failure);
-          if(/timeout|timed out|connect|closed|unsynced|network|websocket|transport|method not found|not (?:supported|implemented)|unavailable/i.test(msg))
-            throw Object.assign(Error('peer transport unavailable'),{code:'TD_WITNESS_UNAVAILABLE'});
+          if(/timeout|timed out|connect|closed|websocket|transport|method not found|not (?:supported|implemented)|unavailable/i.test(msg))
+            throw Object.assign(Error('peer transport unavailable'),{code:'TD_WITNESS_UNAVAILABLE',
+              category:/method not found|not (?:supported|implemented)/i.test(msg)?'method':
+                /timeout|timed out/i.test(msg)?'timeout':/closed|connect|websocket/i.test(msg)?'connection':'transport'});
           throw Object.assign(Error('peer witness read refused'),{feedStage:'peer lookup'});
         }
         check(answer.transactions?.length===transactionIds.length,'incomplete peer evidence');
@@ -398,4 +416,69 @@ async function nodePage(k,rpc,network,from,path,policy,witness){
   for(const b of page.blocks)for(const t of b.transactions)t.accepted.position=positions.get(t.id);
   page.feed={hits:uint(data.hits,added.length),blocks:added.length,seen,sent,bytes};
   return page;
+}
+
+// Older peers can serve a confirmed V2 window even when a by-ID call
+// disconnects the socket. Ask for the span between candidate blocks only.
+// The node still selects the candidates. The peer supplies the full evidence
+// at the same acceptance positions. Neither source may move the cursor alone.
+async function candidateEvidence(rpc,from,batches,positions,blocks){
+  const first=batches.findIndex(b=>b.acceptedTransactions.length);
+  const last=batches.findLastIndex(b=>b.acceptedTransactions.length);
+  check(first>=0&&last>=first,'empty witness request');
+  const start=first?batches[first-1].chainBlockHeader.hash:from;
+  const finish=batches[last].chainBlockHeader.hash;
+  const end=await inspect(rpc,finish);
+  check(end.selected&&end.hash===finish,'unselected candidate block');
+  const dag=await bounded(rpc.getBlockDagInfo(),8000);
+  check(dag.network==='testnet-10'&&id(dag.sink),'wrong candidate network');
+  const tip=await inspect(rpc,dag.sink);
+  const depth=tip.blue-end.blue;
+  if(!tip.selected||depth<=12)throw Object.assign(Error('candidate depth changed'),{code:'TD_DRIFT'});
+  const release=groups=>{
+    if(Array.isArray(groups))for(const group of groups)group?.chainBlockHeader?.free?.();
+  };
+  let reply,expired=false;
+  try{
+    const task=rpc.getVirtualChainFromBlockV2({startHash:start,
+      minConfirmationCount:BigInt(depth-1),dataVerbosityLevel:'Full'}).then(result=>{
+        if(expired)release(result?.chainBlockAcceptedTransactions);
+        return result;
+      });
+    reply=await bounded(task,18000);
+  }catch(error){
+    expired=true;
+    if(/timeout|timed out|connect|closed|websocket|transport|unavailable/i.test(String(error?.message??error)))
+      throw Object.assign(Error('peer range unavailable'),{code:'TD_WITNESS_UNAVAILABLE',category:'range'});
+    throw error;
+  }
+  const groups=reply.chainBlockAcceptedTransactions;
+  try{
+    const {added,removed}=hashes(start,reply);
+    check(!removed.length&&Array.isArray(groups)&&groups.length===added.length,'witness branch changed');
+    const proof=[];
+    for(const [i,b] of batches.entries()){
+      const chainBlockHeader=b.chainBlockHeader;
+      const txs=[];
+      if(i>=first&&i<=last){
+        const index=i-first;
+        if(index>=added.length)
+          throw Object.assign(Error('short peer window'),{code:'TD_WITNESS_UNAVAILABLE',category:'short'});
+        const g=groups[index];
+        const h=g?.chainBlockHeader;
+        check(added[index]===chainBlockHeader.hash&&h?.hash===chainBlockHeader.hash&&
+          h.daaScore===chainBlockHeader.daaScore&&h.timestamp===chainBlockHeader.timestamp&&
+          Array.isArray(g.acceptedTransactions)&&g.acceptedTransactions.length===blocks[i][3],
+          'peer candidate path mismatch');
+        for(const tx of b.acceptedTransactions){
+          const id=tx.verboseData.transactionId;
+          const row=g.acceptedTransactions[positions.get(id)];
+          check(row?.verboseData?.transactionId===id,'peer acceptance mismatch');
+          txs.push(row);
+        }
+      }
+      proof.push({chainBlockHeader,acceptedTransactions:txs});
+    }
+    return proof;
+  }finally{release(groups)}
 }

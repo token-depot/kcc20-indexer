@@ -49,6 +49,16 @@ For TN10, repeat the initialization with its two endpoints and `testnet-10`. Ena
 - A failed RPC, unavailable socket or evidence disagreement triggers a bounded delay up to one minute. Check synchronization, version, network, retained range, socket permissions and time. A deep fork or invalid recovery metadata halts the writer. Preserve state and investigate. Never reset the cursor to the newest tip to clear an alert.
 - Keep the lookup port on loopback. Publish only the GET routes in [API.md](API.md) behind a TLS reverse proxy with rate and request-size limits. If distributing signed snapshots, copy only the public generation files and latest pointer into a separate static directory. Copy the numbered generation first. Never map a web server to the private state tree. Treat sealed hints as sensitive metadata.
 
+## Witness recovery
+
+With the optional socket filter, `witness-deferred` records the current DAA score, failure category, attempt and next action. The writer closes the failed session before trying again. A second failed direct lookup at the same block changes the read method. An unsupported method skips the first retry. The writer uses only your two configured nodes.
+
+- **Mainnet** requests a bounded sequence of whole blocks from both nodes. The writer saves the recovery mode at the committed hash before reconnecting.
+- **Testnet-10** first tries a confirmed V2 window from the first candidate block through the last. It selects whole blocks with up to 3,200 accepted transactions in the local request. The peer response can extend beyond this selection as the chain advances. The writer compares candidate positions, bodies and spent entries. A short or unavailable window or an oversized first block switches to two-source recovery. After a successful window the writer can keep using that method for 15 minutes.
+- When the observed Testnet-10 lag exceeds 120 DAA units, the filtered writer uses two-source recovery until it settles. The larger temporary reads can increase bandwidth. Normal filtering resumes automatically.
+
+`witness-resumed` records progress past the affected block. A conflicting response never qualifies as a transport retry. The writer withholds new publications during recovery and still checks both sources before signing. If either node has pruned the checkpoint, supply an independent source that retains it. Keep the checkpoint and signing identity intact.
+
 ## Backup, upgrades and restore
 
 1. Gracefully stop the affected writer and lookup process. Leave Kaspa nodes running. Preserve the **whole network directory**, including the database, any sidecars, matching signed exports and both keys, as one consistent backup. Store it encrypted off host. Record the publication digest, sequence, block hash and DAA separately.
@@ -57,6 +67,12 @@ For TN10, repeat the initialization with its two endpoints and `testnet-10`. Ena
 4. Resume with `run` against synchronized sources retaining the stored block. Start the lookup service after restoring. If both sources have pruned the checkpoint, obtain a compatible retained source or newer trusted backup. A new independent index has a different coverage boundary and key.
 
 Do not operate two signing writers with the same identity. The server never requires a wallet seed, spend key, exchange credential or Token Depot login.
+
+## Upgrading to 0.2.1
+
+From 0.2.0, the database format, publication keys, node patch and configuration are unchanged. Keep a consistent backup as described above. Install the new code separately. Stop the previous Mainnet writer and resume with `node operator.mjs run mainnet` under the same service account, environment and `KCC20_HOME`. Repeat with `node operator.mjs run testnet-10` for Testnet-10. Keep the nodes running. Never run `init` on an existing index.
+
+Operators on 0.1.x can install 0.2.1 directly using the projection upgrade steps below.
 
 ## Upgrading to 0.2.0
 

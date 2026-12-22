@@ -90,7 +90,27 @@ async function follow(target, dbfile, url, peer) {
   const root = join(target,'exports');
   const ledger = openLedger(dbfile, network);
   const filtered = env.KCC20_SOCKET && filteredReader(ledger,log);
+  // Retry choices belong to a committed block, never to an RPC session.
   const slot = {};
+  function deferWitness(error) {
+    const {tip,daa} = ledger.get('live');
+    const attempts = slot.failedAt === tip ? slot.attempts + 1 : 1;
+    slot.failedAt = tip;
+    slot.attempts = attempts;
+    const rangeFailed = ['range','short','wide'].includes(error.category);
+    const change = attempts >= 2 || error.category === 'method';
+    const prefix = rangeFailed || (change && network === 'mainnet');
+    if (change && !prefix) slot.rangeAt = tip;
+    if (prefix) {
+      // Persist the choice with the same cursor. Reconnect and backoff
+      // cannot send this block back through the failing lookup method.
+      const state = recovery(ledger,'live');
+      if (!state || state.stage === 'recover')
+        mark(ledger,'live','retry prefix','recover',state?.window ?? 96);
+    }
+    log('witness-deferred', {daa, attempts, category:error.category,
+      action:prefix ? 'verified prefix' : change ? 'candidate window' : 'reconnect', delayMs:750});
+  }
   const stop = new AbortController();
   const cancel = () => stop.abort();
   for (const sig of ['SIGINT','SIGTERM']) process.on(sig, cancel);
@@ -110,17 +130,40 @@ async function follow(target, dbfile, url, peer) {
         rpc ??= await connect(k, network, url);
         witness ??= await connect(k, network, peer);
         const current = ledger.get('live');
-        const mode = recovery(ledger,'live');
+        let mode = recovery(ledger,'live');
         if (mode?.stage === 'deep') throw Object.assign(Error('Deep fork'), {code:'TD_DEEP'});
         slot.moreFiltered = false;
+        if (filtered && !ledger.get('recheckPublication') &&
+            (!mode || ['startup','catch up'].includes(mode.reason))) {
+          // On TN10 a newly discovered family can end a filtered page
+          // after only a few blocks. Keep the two-source path until settled.
+          slot.headDaa ??= (await witness.info()).daa;
+          const lag = slot.headDaa - current.daa;
+          if (network === 'testnet-10' && lag > 120) {
+            mode = mark(ledger,'live','retry prefix','recover',mode?.window ?? 96);
+            log('catch-up', {daa:current.daa, lag, method:'verified prefix'});
+          } else if (!mode && (lag > 500 || Date.now() - current.time > 90000)) {
+            mode = mark(ledger,'live','catch up','recover',96);
+          }
+        }
         let progress;
-        if (filtered) progress = await filtered(slot, witness, current, mode);
+        if (filtered && (!mode || ['startup','catch up'].includes(mode.reason)))
+          progress = await filtered(slot, witness, current, mode);
+        const usedPrefix = !progress;
         if (!progress) {
           if (!mode) mark(ledger,'live','catch up','recover',96);
           const page = await recoverPage({
             ledger, lane:'live', rpc, other:async () => witness, paired:network === 'testnet-10'
           });
           progress = page.result;
+          slot.headDaa = page.observation?.daa;
+        }
+        if (slot.failedAt === current.tip && progress.tip !== current.tip) {
+          log('witness-resumed', {daa:progress.daa, attempts:slot.attempts,
+            method:usedPrefix ? 'verified prefix' : slot.rangeAt === current.tip ? 'candidate window' : 'filtered'});
+          delete slot.rangeAt;
+          delete slot.failedAt;
+          delete slot.attempts;
         }
         const pending = recovery(ledger,'live');
         const age = Date.now() - progress.time;
@@ -148,10 +191,17 @@ async function follow(target, dbfile, url, peer) {
           process.exitCode = 1;
           break;
         }
-        log('retry', {reason, delayMs:backoff, daa:ledger.get('live').daa});
+        if (filtered && error.code === 'TD_WITNESS_UNAVAILABLE') {
+          deferWitness(error);
+          interval = 750;
+        } else {
+          interval = backoff;
+          backoff = Math.min(60000, backoff*2);
+          log('retry', {reason, delayMs:interval, daa:ledger.get('live').daa});
+        }
+        // Always open fresh sessions to the operator's configured sources.
+        delete slot.headDaa;
         await disconnect();
-        interval = backoff;
-        backoff = Math.min(60000, backoff*2);
       }
       await delay(interval, undefined, {signal:stop.signal}).catch(e => {
         if (e.name !== 'AbortError') throw e;

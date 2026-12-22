@@ -25,7 +25,7 @@ Alternatively set `KCC20_WITNESS` to the independent node's Borsh WSS endpoint. 
 
 ## Optional node-side filter for Linux
 
-Use this when moving every accepted transaction through wRPC is too expensive. The [patch](../node/kaspa-2.3.0.patch) adds a local Unix socket and a bounded cache to a **separate build of kaspad**. The unmodified wRPC interface remains necessary for chain checks and branch recovery. Only the primary node uses the patch. The other source must also implement `getTransactionsByAcceptingBlock`.
+Use this when moving every accepted transaction through wRPC is too expensive. The [patch](../node/kaspa-2.3.0.patch) adds a local Unix socket and a bounded cache to a **separate build of kaspad**. The unmodified wRPC interface remains necessary for chain checks and branch recovery. Only the primary node uses the patch. For efficient direct lookups the second source should implement `getTransactionsByAcceptingBlock`. Both nodes must support full V2 reads for recovery.
 
 From the indexer repository, build in a clean sibling checkout. Install Git, Rust 1.95 or newer, Cargo, a C/C++ toolchain, Clang, libclang, CMake, pkg-config, OpenSSL development files and protoc as described by the upstream project. This patch targets one commit. Review it before deploying a custom node.
 
@@ -53,4 +53,4 @@ In the **indexer** shell, set `KCC20_SOCKET` to the exact same absolute path for
 
 The filter follows known covenant IDs and their spends. It also keeps potential creations, matching script patterns, recognized dispatch tags and related inputs so an unknown deployment can be classified. A cached selection is valid only for its policy. On a cache miss the patched node selects locally from retained transactions. The indexer compares selected hashes and candidate bodies with the witness. This cannot prove that a faulty filter omitted nothing. Unsupported program variants can remain unclassified.
 
-A missing socket or conflicting evidence prevents an ordinary filtered advance. The writer retries from its committed cursor. Branch changes use bounded full wRPC recovery. To switch back to standard ingestion, stop only the indexer, unset `KCC20_SOCKET` and resume with `run`. The same database and key remain in use.
+A missing socket or conflicting evidence prevents an ordinary filtered advance. The writer retries from its committed cursor. Branch changes use bounded full wRPC recovery. If the direct witness lookup disconnects, the writer makes a fresh connection to the configured sources. Repeated failures or an unsupported method trigger [recovery at the same checkpoint](OPERATIONS.md#witness-recovery). To switch back to standard ingestion, stop only the indexer, unset `KCC20_SOCKET` and resume with `run`. The same database and key remain in use.

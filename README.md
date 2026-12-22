@@ -1,6 +1,6 @@
 # KCC20 Indexer
 
-[Download the MIT release](https://github.com/token-depot/kcc20-indexer/releases/tag/v0.2.0) · [Node setup](docs/NODE.md) · [HTTP API](docs/API.md)
+[Download the MIT release](https://github.com/token-depot/kcc20-indexer/releases/tag/v0.2.1) · [Node setup](docs/NODE.md) · [HTTP API](docs/API.md)
 
 Run an independent index of KCC20 activity on Kaspa Mainnet, Testnet-10 or both. You choose the Kaspa nodes, own the SQLite databases and sign your own catalogs. You can serve lookups to a wallet, explorer or another operator without a Token Depot account.
 
@@ -10,13 +10,15 @@ Run an independent index of KCC20 activity on Kaspa Mainnet, Testnet-10 or both.
 
 ## Run an independent indexer
 
-**Operator preview v0.2.0.** The standalone launcher and portable node patch have not been run or tested as a release. Use this index for discovery. Verify any outputs against live chain evidence before relying on them for a payment.
+**Operator preview v0.2.1.** The standalone launcher and portable node patch have not been run or tested as a release. Use this index for discovery. Verify any outputs against live chain evidence before relying on them for a payment.
 
-## Supply and ownership in v0.2.0
+## Recovery in v0.2.1
+
+If the independent witness drops a transaction lookup, the writer reconnects at the saved block. Mainnet can then check whole blocks with both configured nodes. Testnet-10 can also verify just the blocks spanning the candidates before switching to two-source catch-up. Publication waits for confirmation. [Upgrade an existing index](docs/OPERATIONS.md#upgrading-to-021) without reinitializing it.
+
+## Supply and ownership
 
 The [signed metrics report](docs/API.md#supply-and-holder-metrics) separates outstanding tokens from circulating and reserved amounts. It counts each positive wallet, script or covenant identity once. Two supported Kasseal curve builds are recognized from their program commitments on either network, without a ticker list. Unrecognized programs can leave individual figures unavailable.
-
-Existing operators should follow the [in-place upgrade instructions](docs/OPERATIONS.md#upgrading-to-020) and keep their original database, checkpoint and signing key.
 
 ## What the index covers
 
@@ -32,11 +34,11 @@ Existing operators should follow the [in-place upgrade instructions](docs/OPERAT
 Use a dedicated non-root Linux account, Node.js 24 or newer with `node:sqlite` and WebSocket, a local writable filesystem and an accurate clock. Keep the database off network mounts. Git is optional if you received the release ZIP. The SDK and public program artifacts are bundled. There is no npm installation step.
 
 ```sh
-git clone --branch v0.2.0 https://github.com/token-depot/kcc20-indexer.git
+git clone --branch v0.2.1 https://github.com/token-depot/kcc20-indexer.git
 cd kcc20-indexer
 ```
 
-For a ZIP, put `SHA256SUMS.txt` beside it, run `sha256sum -c SHA256SUMS.txt`, extract it and enter `kcc20-indexer-0.2.0`. Obtain the checksum from the release you trust.
+For a ZIP, put `SHA256SUMS.txt` beside it, run `sha256sum -c SHA256SUMS.txt`, extract it and enter `kcc20-indexer-0.2.1`. Obtain the checksum from the release you trust.
 
 You need **two independently operated, synchronized Kaspa Borsh wRPC sources per network** supporting the 2.3.0 virtual-chain API, including accepted IDs and full V2 transaction data with spent entries. Use a local node for the primary and a second node you trust for corroboration. Two aliases of the same server do not provide independent evidence. See [node setup](docs/NODE.md) for listener options, remote tunnels and filter installation.
 

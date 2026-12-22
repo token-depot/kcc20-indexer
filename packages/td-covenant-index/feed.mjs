@@ -25,9 +25,12 @@ export function filteredReader(ledger,log){
     if(!path.added.length)return mode?undefined:current;
     const before=mode?await rpc.header((await rpc.info()).sink):null;
     const parent=mode?await rpc.header(from):null;
-    const corroborate=true;
+    // Keep this cursor on the alternative method through any backoff.
+    // A successful candidate read also avoids probing a broken method
+    // on every subsequent block. Retry by ID after fifteen minutes.
+    const range=ledger.network==='testnet-10'&&(slot.rangeAt===from||slot.rangeUntil>clock());
     const policy=ledger.nodePolicy();
-    const page=await rpc.filtered(from,path.added.slice(0,192),policy,corroborate);
+    const page=await rpc.filtered(from,path.added.slice(0,192),policy,range?'range':true);
     const tail=page.blocks.at(-1);
     // A peer can change its sink between getBlockDagInfo and getBlock
     // while the complete proposed prefix is still selected. Do not touch
@@ -45,7 +48,7 @@ export function filteredReader(ledger,log){
         if(pass)log('tip-refreshed',{daa:tail.daa,depth:top.blue-end.blue});
         break;
       }
-      if(!mode&&pass===0){
+      if(pass===0){
         log('tip-pending',{daa:tail.daa,selected:top.selected,depth:top.blue-end.blue});
         await delay(250);
         continue;
@@ -67,6 +70,8 @@ export function filteredReader(ledger,log){
       transition={parent,replay:settled?null:{...mode,cursor:tail.hash,reason:'catch up',window:96,floor:0}};
     }
     const applied=ledger.apply('live',from,page,transition);
+    slot.headDaa=head.daa;
+    if(range&&page.feed.sent&&!(slot.rangeUntil>clock()))slot.rangeUntil=clock()+900000;
     slot.moreFiltered=!mode&&applied.tip===tail.hash&&
       page.blocks.length<path.added.length&&after.added[page.blocks.length]===path.added[page.blocks.length];
     if(slot.moreFiltered)slot.continued=(slot.continued??0)+1;
