@@ -1,0 +1,14 @@
+KCC20 Indexer — operator preview
+Copyright 2026 Token Depot. All rights reserved.
+
+Token Depot authorizes recipients to whom it provides this preview to
+install and run copies for operating their own KCC20 indexer and to
+make the resulting index data available to others. This notice does
+not grant rights to redistribute or sublicense Token Depot source code
+or use Token Depot branding to imply endorsement.
+
+This preview comes as is, without warranties. Operators are responsible
+for assessing their own deployments, verifying chain data and protecting
+their keys.
+
+Third-party components retain their own terms. See THIRD_PARTY.md.

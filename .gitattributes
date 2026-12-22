@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.wasm binary
+vendor/** -text
+static/covenants/** -text
+*.patch -text

@@ -1,0 +1,22 @@
+[Unit]
+Description=KCC20 loopback lookup service
+After=local-fs.target
+
+[Service]
+Type=simple
+User=kcc20
+Group=kcc20
+WorkingDirectory=/opt/kcc20-indexer
+Environment=KCC20_HOME=/var/lib/kcc20
+ExecStart=/usr/bin/node /opt/kcc20-indexer/operator.mjs serve
+Restart=on-failure
+RestartSec=30
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/kcc20
+
+[Install]
+WantedBy=multi-user.target

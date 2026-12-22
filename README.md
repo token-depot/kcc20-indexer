@@ -1,0 +1,76 @@
+# KCC20 Indexer
+
+Run an independent index of KCC20 activity on Kaspa Mainnet, Testnet-10 or both. You choose the Kaspa nodes, own the SQLite databases and sign your own catalogs. You can serve lookups to a wallet, explorer or another operator without a Token Depot account.
+
+**Operator preview v0.1.0.** The standalone launcher and portable node patch have not been run or tested as a release. Use this index for discovery. Verify any outputs against live chain evidence before relying on them for a payment.
+
+## What the index covers
+
+- Recognizes supported KCC20 deployments and transfers from accepted transactions, covenant IDs, programs and spending evidence. An issuer need not register with Token Depot or add a public label.
+- Records the selected block hash, its parent, DAA score and a local revision alongside each committed change. Restarts resume at the durable hash. A DAA score alone cannot identify a branch.
+- Maintains family summaries, deployment records, live outputs and event indexes. Signs catalogs and changes with a different operator key for each network.
+- Includes an optional [Linux node filter](docs/NODE.md) to reduce transaction traffic. The default path uses standard Borsh wRPC and filters in the indexer. Both preserve new deployment candidates.
+
+**Choose your starting point before initialization.** By default you start just behind the current tip. Your first catalog can be empty. To cover an existing family, choose a selected block **before** its deployment that both sources still retain. The index records coverage after that block. It cannot reconstruct pruned history or attest to balances that predate its evidence.
+
+## Install
+
+Use a dedicated non-root Linux account, Node.js 24 or newer with `node:sqlite` and WebSocket, a local writable filesystem and an accurate clock. Keep the database off network mounts. Git is optional if you received the release ZIP. The SDK and public program artifacts are bundled. There is no npm installation step.
+
+```sh
+git clone --branch v0.1.0 https://github.com/token-depot/kcc20-indexer.git
+cd kcc20-indexer
+```
+
+For a ZIP, put `SHA256SUMS.txt` beside it, run `sha256sum -c SHA256SUMS.txt`, extract it and enter `kcc20-indexer-0.1.0`. Obtain the checksum from the release you trust.
+
+You need **two independently operated, synchronized Kaspa Borsh wRPC sources per network** supporting the 2.3.0 virtual-chain API, including accepted IDs and full V2 transaction data with spent entries. Use a local node for the primary and a second node you trust for corroboration. Two aliases of the same server do not provide independent evidence. See [node setup](docs/NODE.md) for listener options, remote tunnels and filter installation.
+
+## Mainnet first
+
+These commands use a local primary on port 17110 and a second node forwarded to loopback port 18110. Substitute your own endpoints. Use `wss://` outside loopback. Do not put credentials in a URL.
+
+```sh
+export KCC20_HOME="$HOME/.local/share/kcc20-indexer"
+export KCC20_RPC=ws://127.0.0.1:17110
+export KCC20_WITNESS=ws://127.0.0.1:18110
+node operator.mjs init mainnet
+node operator.mjs run mainnet
+```
+
+`init` runs once. It confirms the same selected anchor with both sources at a blue-score depth of at least 12, creates a private database and an Ed25519 publication key, and refuses to overwrite an existing network. For a particular retained starting block, replace the init line with `KCC20_ANCHOR=your_64_hex_block_hash node operator.mjs init mainnet`. Use a lowercase hash, never a DAA score or transaction ID.
+
+`run` stays in the foreground. Look for `resume` and then `published` in its JSON logs. Publication begins after confirmed progress and checks against both sources. Stop with Ctrl-C or SIGTERM. For a restart use only `run` with the same settings.
+
+## Testnet-10
+
+Use a second shell with TN10 endpoints. Each writer uses a separate network directory and lock. A single lookup process can serve both.
+
+```sh
+export KCC20_HOME="$HOME/.local/share/kcc20-indexer"
+export KCC20_RPC=ws://127.0.0.1:17210
+export KCC20_WITNESS=ws://127.0.0.1:18210
+node operator.mjs init testnet-10
+node operator.mjs run testnet-10
+```
+
+## Serve the index
+
+From the same release directory and account, with the same `KCC20_HOME`, run the following in another shell. Status reads the local checkpoint and the last publication without contacting a node.
+
+```sh
+node operator.mjs status mainnet
+node operator.mjs status testnet-10
+node operator.mjs serve
+```
+
+Skip status for a network you have not initialized. The HTTP service listens on `127.0.0.1:8796`. Set `KCC20_PORT` to select another unprivileged port. Start with `/covenant-index/v2/mainnet/head` and `/covenant-index/v2/mainnet/families`. Substitute `testnet-10` for TN10.
+
+To help other people use your index, share your HTTPS lookup URL, network, public key fingerprint and starting checkpoint. Give them the matching `public.pem` independently. Keep `signing.pem`, SQLite files, logs and the state directory private. Running a new indexer does not automatically register it in someone else's wallet.
+
+- [Query the index and verify publications](docs/API.md)
+- [Run continuously, back up and recover](docs/OPERATIONS.md)
+- [KCC20 community specification](https://github.com/token-depot/kcc20-specification)
+- [Distribution terms](LICENSE) and [third-party notices](THIRD_PARTY.md)
+
+This package covers the independent KCC20 index. It records some D-Stablecoin deployment candidates. It does not run the oracle, verify all stablecoin vaults, settle offers, manage funds, or provide hosted billing. No production snapshots, wallet data or operator keys are included.

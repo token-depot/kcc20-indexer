@@ -1,0 +1,348 @@
+diff --git a/consensus/core/src/covenant_feed.rs b/consensus/core/src/covenant_feed.rs
+new file mode 100644
+--- /dev/null
++++ b/consensus/core/src/covenant_feed.rs
+@@ -0,0 +1,100 @@
++//! Optional, bounded read accelerator. Never used to calculate consensus.
++use crate::{Hash,tx::{Transaction,ValidatedTransaction,UtxoEntry}};
++use std::{collections::{HashMap,HashSet,VecDeque},sync::{Arc,Mutex,OnceLock}};
++
++#[derive(Default,PartialEq,Eq)]
++pub struct Policy {
++    pub ids: HashSet<Hash>,
++    pub anchors: HashSet<(Hash,u32)>,
++    pub tags: HashSet<[u8;4]>,
++    pub prefixes: [u64;4],
++}
++impl Policy {
++    pub fn select(&self, tx: &Transaction, entries: &[UtxoEntry], learned:&mut HashSet<Hash>) -> bool {
++        if tx.is_coinbase() { return false; }
++        // Keep related spends later in this accepting block. The publisher
++        // must classify these candidates before requesting the next block.
++        let mut matched=false;
++        if let Some(b)=tx.outputs.first().and_then(|o|o.covenant) {
++            if tx.payload.starts_with(b"OMA ") && !self.ids.contains(&b.covenant_id) &&
++                entries.get(b.authorizing_input as usize).and_then(|e|e.covenant_id)!=Some(b.covenant_id) {
++                learned.insert(b.covenant_id);
++                matched=true;
++            }
++        }
++        if entries.iter().filter_map(|e|e.covenant_id).any(|id|!self.ids.contains(&id)) &&
++            tx.inputs.iter().any(|i|i.signature_script.windows(4).any(|w|
++                self.prefixes[usize::from(w[0]>>6)] & (1u64<<(w[0]&63)) != 0 &&
++                self.tags.contains(&[w[0],w[1],w[2],w[3]]))) {
++            for id in entries.iter().filter_map(|e|e.covenant_id).chain(tx.outputs.iter().filter_map(|o|o.covenant.map(|b|b.covenant_id))) {
++                if !self.ids.contains(&id){learned.insert(id);}
++            }
++            matched=true;
++        }
++        if matched{return true;}
++        if tx.version==1 && tx.payload.first()==Some(&0) { return true; }
++        if tx.inputs.iter().any(|i| self.anchors.contains(&(i.previous_outpoint.transaction_id,i.previous_outpoint.index))) {return true;}
++        for out in &tx.outputs {
++            if let Some(binding)=out.covenant {
++                if self.ids.contains(&binding.covenant_id)||learned.contains(&binding.covenant_id) {return true;}
++                // A different authorizing covenant can be a new deployment.
++                if entries.get(binding.authorizing_input as usize).and_then(|e|e.covenant_id)!=Some(binding.covenant_id) {
++                    let script=out.script_public_key.script();
++                    if tx.payload.starts_with(b"OMA ") ||
++                       (script.len()==35 && script.starts_with(&[0xaa,0x20]) && script.ends_with(&[0x87])) {return true;}
++                }
++            }
++        }
++        entries.iter().filter_map(|e|e.covenant_id).any(|id|self.ids.contains(&id)||learned.contains(&id))
++    }
++}
++
++#[derive(Default)]
++struct Recent {
++    policy:Arc<Policy>,
++    fifo:VecDeque<Hash>,
++    rows:HashMap<Hash,Arc<Selection>>,
++    retained:usize,
++}
++static RECENT:OnceLock<Mutex<Recent>>=OnceLock::new();
++pub fn configure(policy:Policy)->Arc<Policy>{
++    let mut recent=RECENT.get_or_init(Default::default).lock().unwrap_or_else(|e|e.into_inner());
++    if *recent.policy!=policy { *recent=Recent{policy:Arc::new(policy),..Default::default()}; }
++    recent.policy.clone()
++}
++pub struct Selection {
++    policy:Arc<Policy>,
++    pub seen:u32,
++    pub matched:Vec<(u32,Hash)>,
++    learned:HashSet<Hash>,
++}
++impl Selection {
++    pub fn begin()->Option<Self>{
++        let policy=RECENT.get()?.try_lock().ok()?.policy.clone();
++        // The selected parent coinbase occupies the first acceptance position.
++        Some(Self{policy,seen:1,matched:Vec::new(),learned:HashSet::new()})
++    }
++    pub fn observe(&mut self,tx:&ValidatedTransaction<'_>){
++        if self.policy.select(tx.tx,&tx.entries,&mut self.learned) {self.matched.push((self.seen,tx.tx.id()));}
++        self.seen=self.seen.saturating_add(1);
++    }
++    pub fn commit(mut self,hash:Hash){
++        self.learned=HashSet::new();
++        // Never wait for the RPC service inside validation. A miss uses the
++        // same policy on the uncommitted suffix from the native node stores.
++        let Some(lock)=RECENT.get() else {return};
++        let Ok(mut recent)=lock.try_lock() else {return};
++        if !Arc::ptr_eq(&recent.policy,&self.policy)||recent.rows.contains_key(&hash)||self.matched.len()>16384{return;}
++        while recent.fifo.len()>=2048 || recent.retained+self.matched.len()>65536 {
++            let Some(key)=recent.fifo.pop_front() else {return};
++            if let Some(entry)=recent.rows.remove(&key) {recent.retained=recent.retained.saturating_sub(entry.matched.len());}
++        }
++        recent.retained+=self.matched.len();
++        recent.fifo.push_back(hash);
++        recent.rows.insert(hash,Arc::new(self));
++    }
++}
++pub fn selection(hash:Hash,policy:&Arc<Policy>)->Option<Arc<Selection>>{
++    let recent=RECENT.get()?.lock().ok()?;
++    if Arc::ptr_eq(policy,&recent.policy){recent.rows.get(&hash).cloned()}else{None}
++}
+diff --git a/rpc/service/src/node_feed.rs b/rpc/service/src/node_feed.rs
+new file mode 100644
+--- /dev/null
++++ b/rpc/service/src/node_feed.rs
+@@ -0,0 +1,131 @@
++//! Private, read-only forward feed. The public wRPC and consensus formats are unchanged.
++use super::RpcCoreService;
++use kaspa_consensus_core::{Hash,covenant_feed::{self,Policy},tx::{Transaction,TransactionQueryResult,TransactionType,UtxoEntry}};
++use serde_json::{json,Value};
++use std::{fmt::Write,os::unix::fs::PermissionsExt,sync::Arc,time::Duration};
++use tokio::{io::{AsyncReadExt,AsyncWriteExt},net::{UnixListener,UnixStream},time::timeout};
++type Result<T> = std::result::Result<T,Box<dyn std::error::Error+Send+Sync>>;
++fn hex(bytes:&[u8])->String{
++    let mut out=String::with_capacity(bytes.len()*2);
++    for b in bytes {let _=write!(&mut out,"{b:02x}");}
++    out
++}
++fn key(k:&kaspa_consensus_core::tx::ScriptPublicKey)->String{
++    format!("{:04x}{}",k.version(),hex(k.script()))
++}
++fn row(tx:&Transaction,entries:&[UtxoEntry],position:u32)->Value{
++    let inputs=tx.inputs.iter().map(|i|json!([i.previous_outpoint.transaction_id.to_string(),
++        i.previous_outpoint.index,i.sequence.to_string(),hex(&i.signature_script),
++        i.compute_commit.sig_op_count().unwrap_or_default(),i.compute_commit.compute_budget().unwrap_or_default()])).collect::<Vec<_>>();
++    let outputs=tx.outputs.iter().map(|o|json!([o.value.to_string(),key(&o.script_public_key),
++        o.covenant.map(|b|(b.covenant_id.to_string(),b.authorizing_input))])).collect::<Vec<_>>();
++    let spent=entries.iter().map(|e|json!([e.amount.to_string(),key(&e.script_public_key),e.covenant_id.map(|c|c.to_string())])).collect::<Vec<_>>();
++    json!([position,tx.id().to_string(),tx.version,hex(tx.subnetwork_id.as_bytes()),tx.lock_time.to_string(),
++        tx.gas.to_string(),tx.storage_mass().to_string(),hex(&tx.payload),inputs,outputs,spent])
++}
++fn id(v:&Value)->Result<Hash>{
++    let s=v.as_str().ok_or("id")?;
++    if s.len()!=64 || !s.is_ascii(){return Err("id".into())}
++    Ok(s.parse()?)
++}
++fn list(v:&Value,max:usize)->Result<&[Value]>{
++    let a=v.as_array().ok_or("list")?;
++    if a.len()>max{return Err("list bound".into())}
++    Ok(a)
++}
++async fn serve(service:&RpcCoreService,net:&str,s:&mut UnixStream)->Result<()>{
++    let len=s.read_u32().await? as usize;
++    if !(32..=1_048_576).contains(&len){return Err("size".into())}
++    let mut buf=vec![0;len];s.read_exact(&mut buf).await?;
++    let req:Value=serde_json::from_slice(&buf)?;
++    if req["v"]!=1 || req["network"]!=net {return Err("scope".into())}
++    let from=id(&req["from"])?;
++    let mut scope=Policy::default();
++    for v in list(&req["families"],12288)? {scope.ids.insert(id(v)?);}
++    for v in list(&req["anchors"],4096)? {scope.anchors.insert((id(&v[0])?,u32::try_from(v[1].as_u64().ok_or("anchor")?)?));}
++    for v in list(&req["tags"],32)? {
++        let tag=u32::try_from(v.as_u64().ok_or("tag")?)?.to_be_bytes();
++        scope.prefixes[usize::from(tag[0]>>6)] |= 1u64<<(tag[0]&63);
++        scope.tags.insert(tag);
++    }
++    if scope.tags.is_empty(){return Err("missing tags".into())}
++    let policy=covenant_feed::configure(scope);
++    let expected=list(&req["path"],192)?;
++    if expected.is_empty(){return Err("path".into())}
++    let session=service.consensus_manager.consensus().session().await;
++    if session.async_is_consensus_in_transitional_ibd_state().await{return Err("transition".into())}
++    let chain=session.async_get_virtual_chain_from_block(from,Some(expected.len()+1)).await?;
++    if !chain.removed.is_empty(){return Err("branch".into())}
++    let blue=session.async_get_sink_blue_score().await;
++    let mut blocks=Vec::new();
++    let mut bytes=0usize;
++    let mut hits=0usize;
++    let mut last=from;
++    for (h,want) in chain.added.iter().copied().zip(expected) {
++        if h!=id(want)?{return Err("path mismatch".into())}
++        let header=session.async_get_header(h).await?;
++        if blue.saturating_sub(header.blue_score)<=12{break}
++        let cached=covenant_feed::selection(h,&policy);
++        let mut rows=Vec::new();
++        let mut learned=std::collections::HashSet::new();
++        let mut seen=cached.as_ref().map_or(0,|q|q.seen);
++        let requested=cached.as_ref().map(|q|q.matched.iter().map(|p|p.1).collect::<Vec<_>>());
++        if !requested.as_ref().is_some_and(Vec::is_empty) {
++            let txs=session.async_get_transactions_by_accepting_block(h,requested,TransactionType::SignableTransaction).await?;
++            let TransactionQueryResult::SignableTransaction(txs)=txs else{return Err("type".into())};
++            if let Some(c)=&cached {
++                if c.matched.len()!=txs.len(){return Err("incomplete".into())}
++            } else {seen=u32::try_from(txs.len())?;}
++            for (j,populated) in txs.iter().enumerate(){
++                let tx=&populated.tx;
++                if tx.is_coinbase(){continue}
++                let pos=if let Some(c)=&cached {
++                    let (p,expected_id)=c.matched[j];
++                    if tx.id()!=expected_id{return Err("order".into())}
++                    p
++                } else {u32::try_from(j)?};
++                if populated.entries.len()!=tx.inputs.len(){return Err("inputs".into())}
++                let entries=populated.entries.iter().cloned().collect::<Option<Vec<_>>>().ok_or("missing prevout")?;
++                let selected=policy.select(tx,&entries,&mut learned);
++                if cached.is_some()&&!selected{return Err("cache mismatch".into())}
++                if !selected{continue}
++                let r=row(tx,&entries,pos);
++                bytes+=serde_json::to_vec(&r)?.len();
++                if bytes>20*1024*1024{return Err("oversize".into())}
++                rows.push(r);
++            }
++        }
++        hits+=usize::from(cached.is_some());
++        blocks.push(json!([h.to_string(),header.daa_score,header.timestamp,seen,rows]));
++        last=h;
++        if bytes>=4*1024*1024 || !learned.is_empty() {break}
++    }
++    if last==from || !session.async_is_chain_block(last).await? {return Err("unconfirmed".into())}
++    drop(session);
++    let body=serde_json::to_vec(&json!({"v":1,"network":net,"from":from.to_string(),"blocks":blocks,"hits":hits}))?;
++    s.write_u32(u32::try_from(body.len())?).await?;
++    s.write_all(&body).await?;
++    Ok(())
++}
++pub(super) async fn listen(service:Arc<RpcCoreService>)->Result<()>{
++    let net=service.config.net.to_string();
++    if !matches!(net.as_str(),"mainnet"|"testnet-10")||std::env::var("KCC20_FEED_NETWORK").ok().as_deref()!=Some(net.as_str()){return Ok(())}
++    use std::os::unix::fs::MetadataExt;
++    let uid=std::fs::metadata("/proc/self")?.uid();
++    let path=std::path::PathBuf::from(std::env::var("KCC20_SOCKET")?);
++    if !path.is_absolute(){return Err("absolute socket path required".into())}
++    let parent=std::fs::symlink_metadata(path.parent().ok_or("socket directory")?)?;
++    if !parent.is_dir() || parent.uid()!=uid || parent.mode() & 0o777 != 0o700 {
++        return Err("use a private socket directory with mode 0700".into());
++    }
++    let listener=UnixListener::bind(&path)?;
++    std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o600))?;
++    loop {
++        let (mut socket,_)=listener.accept().await?;
++        if socket.peer_cred()?.uid()!=uid{continue}
++        match timeout(Duration::from_secs(18),serve(&service,&net,&mut socket)).await{
++            Ok(Ok(()))=>{},
++            _=>{let _=socket.write_u32(0).await;}
++        }
++    }
++}
+diff --git a/consensus/core/src/lib.rs b/consensus/core/src/lib.rs
+--- a/consensus/core/src/lib.rs
++++ b/consensus/core/src/lib.rs
+@@ -33,6 +33,8 @@
+ pub use hashbrown::{HashMap, HashSet};
+ 
+ pub mod acceptance_data;
++#[cfg(feature = "std")]
++pub mod covenant_feed;
+ pub mod api;
+ pub mod block;
+ pub mod blockhash;
+diff --git a/consensus/src/pipeline/virtual_processor/utxo_validation.rs b/consensus/src/pipeline/virtual_processor/utxo_validation.rs
+--- a/consensus/src/pipeline/virtual_processor/utxo_validation.rs
++++ b/consensus/src/pipeline/virtual_processor/utxo_validation.rs
+@@ -78,6 +78,7 @@
+     pub multiset_hash: MuHash,
+     pub mergeset_diff: UtxoDiff,
+     pub mergeset_acceptance_data: Vec<MergesetBlockAcceptanceData>,
++    pub selection: Option<kaspa_consensus_core::covenant_feed::Selection>,
+     pub mergeset_rewards: BlockHashMap<BlockRewardData>,
+     pub pruning_sample_from_pov: Option<Hash>,
+ }
+@@ -92,6 +93,7 @@
+ 
+             mergeset_rewards: BlockHashMap::with_capacity(mergeset_size),
+             mergeset_acceptance_data: Vec::with_capacity(mergeset_size),
++            selection: None,
+             pruning_sample_from_pov: Default::default(),
+         }
+     }
+@@ -154,6 +156,7 @@
+             for (validated_tx, _) in validated_transactions.iter() {
+                 ctx.mergeset_diff.add_transaction(validated_tx, pov_daa_score).unwrap();
+                 block_fee += validated_tx.calculated_fee;
++                if let Some(feed)=ctx.selection.as_mut(){feed.observe(validated_tx);}
+             }
+ 
+             ctx.mergeset_acceptance_data.push(MergesetBlockAcceptanceData {
+diff --git a/consensus/src/pipeline/virtual_processor/processor.rs b/consensus/src/pipeline/virtual_processor/processor.rs
+--- a/consensus/src/pipeline/virtual_processor/processor.rs
++++ b/consensus/src/pipeline/virtual_processor/processor.rs
+@@ -452,6 +452,7 @@
+ 
+                     let mut ctx = UtxoProcessingContext::new(mergeset_data.into(), selected_parent_multiset_hash);
+ 
++                    ctx.selection=kaspa_consensus_core::covenant_feed::Selection::begin();
+                     self.calculate_utxo_state(&mut ctx, &selected_parent_utxo_view, pov_daa_score);
+                     let res = self.verify_expected_utxo_state(&mut ctx, &selected_parent_utxo_view, &header);
+ 
+@@ -482,6 +483,7 @@
+                                 smt_build,
+                                 header.blue_score,
+                             );
++                            if let Some(feed)=ctx.selection{feed.commit(current);}
+                             // Count the number of UTXO-processed chain blocks
+                             chain_block_counter += 1;
+                         }
+diff --git a/rpc/service/Cargo.toml b/rpc/service/Cargo.toml
+--- a/rpc/service/Cargo.toml
++++ b/rpc/service/Cargo.toml
+@@ -33,7 +33,8 @@
+ 
+ async-trait.workspace = true
+ log.workspace = true
+-tokio.workspace = true
++tokio = { workspace = true, features = ["net", "io-util", "time", "rt"] }
++serde_json.workspace = true
+ triggered.workspace = true
+ workflow-rpc.workspace = true
+ 
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3788,6 +3788,7 @@
+  "kaspa-utils-tower",
+  "kaspa-utxoindex",
+  "log",
++ "serde_json",
+  "tokio",
+  "triggered",
+  "workflow-rpc",
+diff --git a/rpc/service/src/service.rs b/rpc/service/src/service.rs
+--- a/rpc/service/src/service.rs
++++ b/rpc/service/src/service.rs
+@@ -1,5 +1,7 @@
+ //! Core server implementation for ClientAPI
+ 
++#[path = "node_feed.rs"]
++mod node_feed;
+ use super::collector::{CollectorFromConsensus, CollectorFromIndex};
+ use crate::converter::feerate_estimate::{FeeEstimateConverter, FeeEstimateVerboseConverter};
+ use crate::converter::{consensus::ConsensusConverter, index::IndexConverter, protocol::ProtocolConverter};
+@@ -1703,7 +1705,13 @@
+         // Launch the service and wait for a shutdown signal
+         Box::pin(async move {
+             service.clone().start_impl();
++            let feed_service=service.clone();
++            let private_feed=tokio::spawn(async move {
++                if let Err(err)=node_feed::listen(feed_service).await {warn!("Private covenant feed unavailable: {}",err);}
++            });
+             shutdown_signal.await;
++            private_feed.abort();
++            let _=private_feed.await;
+             match service.join().await {
+                 Ok(_) => Ok(()),
+                 Err(err) => {

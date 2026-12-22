@@ -1,0 +1,27 @@
+[Unit]
+Description=KCC20 indexer for %i
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=4
+
+[Service]
+Type=simple
+User=kcc20
+Group=kcc20
+WorkingDirectory=/opt/kcc20-indexer
+Environment=KCC20_HOME=/var/lib/kcc20
+EnvironmentFile=/etc/kcc20/%i.env
+ExecStart=/usr/bin/node /opt/kcc20-indexer/operator.mjs run %i
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=180
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/kcc20
+
+[Install]
+WantedBy=multi-user.target
